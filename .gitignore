@@ -1,0 +1,7 @@
+*.nc
+*.csv
+*.nc.aux.xml
+.env
+
+raw/
+processed/

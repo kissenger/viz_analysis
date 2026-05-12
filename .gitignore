@@ -3,5 +3,5 @@
 *.nc.aux.xml
 .env
 
-raw/
-processed/
+_raw
+_processed

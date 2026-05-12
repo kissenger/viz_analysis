@@ -4,15 +4,44 @@ import numpy as np
 
 # --- Configuration ---
 INPUT_FILE = '../_raw/cmems_obs-oc_atl_bgc-transp_my_l3-multi-1km_P1D.nc'
-OUTPUT_FILE = '../_processed/SPM_averaged.nc'
-VARIABLE_NAME = 'SPM'
+OUTPUT_FILE = '../_processed/ZSD_averaged.nc'
+VARIABLE_NAME = 'ZSD'
 CHUNK_SIZE = 50  # Number of time steps to load per iteration (controls peak memory)
 
 # --- Script ---
 
+def weighted_median_axis0(values, weights):
+    """
+    Compute weighted median along axis 0 for arrays shaped (N, ...).
+    NaN values and non-positive weights are ignored.
+    """
+    if values.shape != weights.shape:
+        raise ValueError("values and weights must have identical shapes")
+
+    flat_values = values.reshape(values.shape[0], -1).astype(np.float64)
+    flat_weights = weights.reshape(weights.shape[0], -1).astype(np.float64)
+
+    valid = np.isfinite(flat_values) & (flat_weights > 0)
+    flat_weights = np.where(valid, flat_weights, 0.0)
+    flat_values = np.where(valid, flat_values, np.inf)
+
+    order = np.argsort(flat_values, axis=0)
+    sorted_values = np.take_along_axis(flat_values, order, axis=0)
+    sorted_weights = np.take_along_axis(flat_weights, order, axis=0)
+
+    cumulative = np.cumsum(sorted_weights, axis=0)
+    total_weight = cumulative[-1]
+    cutoff = 0.5 * total_weight
+
+    idx = np.argmax(cumulative >= cutoff[None, :], axis=0)
+    med = np.take_along_axis(sorted_values, idx[None, :], axis=0)[0]
+
+    med = np.where(total_weight > 0, med, np.nan)
+    return med.reshape(values.shape[1:])
+
 def compute_qgis_compatible_final(input_file, output_file, var_name, chunk_size):
     """
-    Computes 12 monthly climatologies and the annual mean/count, saving all 26 
+    Computes 12 monthly climatologies and annual aggregates, saving all layers
     results as pure 2D variables (lat, lon) for maximum compatibility with GIS software.
     Uses a single vectorised pass over time chunks to keep memory usage bounded.
     """
@@ -79,6 +108,11 @@ def compute_qgis_compatible_final(input_file, output_file, var_name, chunk_size)
         where=annual_count != 0
     )
 
+    # Seasonally balanced weighted median across monthly climatologies.
+    # Each month gets equal total weight when it has data, reducing seasonal sampling bias.
+    month_weights_for_median = (monthly_count > 0).astype(np.float64)
+    annual_balanced_median = weighted_median_axis0(monthly_mean, month_weights_for_median)
+
     # --- Build output DataArrays: monthly ---
     print("\nPreparing 12 Monthly Climatology layers...")
     for month in range(1, 13):
@@ -129,6 +163,20 @@ def compute_qgis_compatible_final(input_file, output_file, var_name, chunk_size)
     final_dataarrays.append(count_da)
     output_encoding[count_da.name] = {'zlib': True, 'complevel': 4, '_FillValue': -1, 'dtype': 'int32'}
 
+    median_da = xr.DataArray(
+        annual_balanced_median,
+        coords=spatial_coords,
+        dims=spatial_dims,
+        name=f'{var_name}_wmedian_overall_annual',
+        attrs={
+            **data_var.attrs.copy(),
+            'long_name': f'Seasonally balanced weighted median of monthly {var_name} climatologies',
+            'grid_mapping': 'crs'
+        }
+    )
+    final_dataarrays.append(median_da)
+    output_encoding[median_da.name] = {'zlib': True, 'complevel': 4}
+
     print("  ✅ Prepared layer for Annual Average.")
 
     # 4. Combine and Save
@@ -152,10 +200,10 @@ def compute_qgis_compatible_final(input_file, output_file, var_name, chunk_size)
     )
     ds_out.attrs['Conventions'] = 'CF-1.8'
 
-    print(f"\nSaving all 26 variables to {output_file}...")
+    print(f"\nSaving all {len(final_dataarrays)} variables to {output_file}...")
     try:
         ds_out.to_netcdf(output_file, encoding=output_encoding)
-        print(f"\n✅ Success! All 26 variables saved to: {output_file}")
+        print(f"\n✅ Success! All {len(final_dataarrays)} variables saved to: {output_file}")
     except Exception as e:
         print(f"  ❌ Error saving the combined file: {e}")
 

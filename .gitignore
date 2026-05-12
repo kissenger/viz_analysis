@@ -5,3 +5,25 @@
 
 _raw
 _processed
+
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Notebook and editor artifacts
+.ipynb_checkpoints/
+.vscode/
